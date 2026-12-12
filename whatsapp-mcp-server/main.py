@@ -1,3 +1,4 @@
+import os
 from typing import List, Dict, Any, Optional
 from mcp.server.fastmcp import FastMCP
 from whatsapp import (
@@ -16,7 +17,14 @@ from whatsapp import (
 )
 
 # Initialize FastMCP server
-mcp = FastMCP("whatsapp")
+# Transport is chosen via MCP_TRANSPORT: "stdio" (default), "streamable-http" or "sse".
+# HTTP transports listen on MCP_HOST:MCP_PORT (streamable HTTP endpoint: /mcp).
+MCP_TRANSPORT = os.environ.get("MCP_TRANSPORT", "stdio")
+mcp = FastMCP(
+    "whatsapp",
+    host=os.environ.get("MCP_HOST", "127.0.0.1"),
+    port=int(os.environ.get("MCP_PORT", "8000")),
+)
 
 @mcp.tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
@@ -248,4 +256,4 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
 
 if __name__ == "__main__":
     # Initialize and run the server
-    mcp.run(transport='stdio')
+    mcp.run(transport=MCP_TRANSPORT)

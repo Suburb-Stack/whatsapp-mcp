@@ -1,0 +1,64 @@
+name: whatsapp-mcp
+
+services:
+  traefik:
+    image: traefik:v3.8
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=whatsapp-mcp_web
+      - --entrypoints.web.address=:80
+      - --log.level=INFO
+      - --accesslog=true
+    ports:
+      - "${TRAEFIK_HTTP_PORT:-80}:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - web
+
+  whatsapp-bridge:
+    build: ./whatsapp-bridge
+    restart: unless-stopped
+    # Not published and not routed by Traefik: the bridge REST API has no auth.
+    volumes:
+      - whatsapp-data:/data
+    networks:
+      - internal
+    tty: true   # renders the pairing QR code nicely in `docker compose logs`
+
+  whatsapp-mcp:
+    build: ./whatsapp-mcp-server
+    restart: unless-stopped
+    depends_on:
+      - whatsapp-bridge
+    volumes:
+      - whatsapp-data:/data
+    networks:
+      - internal
+      - web
+    labels:
+      - traefik.enable=true
+      # Only requests to /mcp that carry the API key (either header form) match this router.
+      # Everything else falls through to the unauthorised router below (401).
+      - traefik.http.routers.whatsapp-mcp.rule=PathPrefix(`/mcp`) && (Header(`X-API-Key`, `${MCP_API_KEY:?set MCP_API_KEY in .env}`) || Header(`Authorization`, `Bearer ${MCP_API_KEY}`))
+      - traefik.http.routers.whatsapp-mcp.entrypoints=web
+      - traefik.http.routers.whatsapp-mcp.priority=100
+      - traefik.http.routers.whatsapp-mcp.service=whatsapp-mcp
+      - traefik.http.services.whatsapp-mcp.loadbalancer.server.port=8000
+      # Catch-all for missing/invalid key: Traefik's built-in basicauth with no users always returns 401.
+      - traefik.http.routers.whatsapp-mcp-unauth.rule=PathPrefix(`/`)
+      - traefik.http.routers.whatsapp-mcp-unauth.entrypoints=web
+      - traefik.http.routers.whatsapp-mcp-unauth.priority=1
+      - traefik.http.routers.whatsapp-mcp-unauth.middlewares=whatsapp-mcp-deny
+      - traefik.http.routers.whatsapp-mcp-unauth.service=noop@internal
+      - traefik.http.middlewares.whatsapp-mcp-deny.basicauth.users=deny:$$apr1$$invalid$$invalidinvalidinvalidin
+      - traefik.http.middlewares.whatsapp-mcp-deny.basicauth.realm=whatsapp-mcp
+
+volumes:
+  whatsapp-data:
+
+networks:
+  web:       # Traefik <-> MCP server
+  internal:  # MCP server <-> bridge (bridge needs outbound internet, so not `internal: true`)
