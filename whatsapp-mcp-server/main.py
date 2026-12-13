@@ -47,7 +47,7 @@ def _to_json(obj: Any) -> Any:
 
 @mcp.tool()
 def search_contacts(query: str) -> List[Dict[str, Any]]:
-    """Search WhatsApp contacts by name or phone number.
+    """Search WhatsApp contacts by name or phone number, including the phone's saved address-book names.
     
     Args:
         query: Search term to match against contact names or phone numbers
@@ -190,8 +190,10 @@ def send_message(
     """Send a WhatsApp message to a person or group. For group chats use the JID.
 
     Args:
-        recipient: The recipient - either a phone number with country code but no + or other symbols,
-                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us")
+        recipient: The recipient - a contact's name as saved in the phone (e.g. "Kevin Madder"),
+                 a phone number with country code but no + or other symbols,
+                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us").
+                 A name must match exactly one contact; otherwise the send is refused and the matches are listed.
         message: The message text to send
     
     Returns:
@@ -216,8 +218,10 @@ def send_file(recipient: str, media_path: str) -> Dict[str, Any]:
     """Send a file such as a picture, raw audio, video or document via WhatsApp to the specified recipient. For group messages use the JID.
     
     Args:
-        recipient: The recipient - either a phone number with country code but no + or other symbols,
-                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us")
+        recipient: The recipient - a contact's name as saved in the phone (e.g. "Kevin Madder"),
+                 a phone number with country code but no + or other symbols,
+                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us").
+                 A name must match exactly one contact; otherwise the send is refused and the matches are listed.
         media_path: The absolute path to the media file to send (image, video, document)
     
     Returns:
@@ -236,8 +240,10 @@ def send_audio_message(recipient: str, media_path: str) -> Dict[str, Any]:
     """Send any audio file as a WhatsApp audio message to the specified recipient. For group messages use the JID. If it errors due to ffmpeg not being installed, use send_file instead.
     
     Args:
-        recipient: The recipient - either a phone number with country code but no + or other symbols,
-                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us")
+        recipient: The recipient - a contact's name as saved in the phone (e.g. "Kevin Madder"),
+                 a phone number with country code but no + or other symbols,
+                 or a JID (e.g., "123456789@s.whatsapp.net" or a group JID like "123456789@g.us").
+                 A name must match exactly one contact; otherwise the send is refused and the matches are listed.
         media_path: The absolute path to the audio file to send (will be converted to Opus .ogg if it's not a .ogg file)
     
     Returns:

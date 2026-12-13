@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Optional, List, Tuple
 import os
 import os.path
+import time
 import requests
 import json
 import audio
@@ -13,6 +14,87 @@ MESSAGES_DB_PATH = os.environ.get(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'whatsapp-bridge', 'store', 'messages.db'),
 )
 WHATSAPP_API_BASE_URL = os.environ.get("WHATSAPP_API_BASE_URL", "http://localhost:8080/api")
+# The bridge's whatsmeow store, which holds the address-book names and the LID -> phone map.
+WHATSAPP_DB_PATH = os.environ.get(
+    "WHATSAPP_DB_PATH",
+    os.path.join(os.path.dirname(MESSAGES_DB_PATH), "whatsapp.db"),
+)
+
+_CONTACT_CACHE_SECONDS = 60
+_contact_cache = {"loaded_at": 0.0, "names": {}, "lid_to_phone": {}}
+
+
+def _load_contacts() -> Tuple[dict, dict]:
+    """Return ({phone: name}, {lid: phone}) from the whatsmeow store, cached briefly."""
+    now = time.time()
+    if now - _contact_cache["loaded_at"] < _CONTACT_CACHE_SECONDS:
+        return _contact_cache["names"], _contact_cache["lid_to_phone"]
+
+    names, lid_to_phone = {}, {}
+    try:
+        conn = sqlite3.connect(f"file:{WHATSAPP_DB_PATH}?mode=ro", uri=True)
+        try:
+            for jid, full, first, push, business in conn.execute(
+                "SELECT their_jid, full_name, first_name, push_name, business_name FROM whatsmeow_contacts"
+            ):
+                name = next((n.strip() for n in (full, first, push, business) if n and n.strip()), None)
+                if name:
+                    names[jid.split("@")[0]] = name
+            for lid, phone in conn.execute("SELECT lid, pn FROM whatsmeow_lid_map"):
+                lid_to_phone[lid] = phone
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        print(f"Could not read contacts from {WHATSAPP_DB_PATH}: {e}")
+
+    _contact_cache.update(loaded_at=now, names=names, lid_to_phone=lid_to_phone)
+    return names, lid_to_phone
+
+
+def _phone_for(jid_or_user: str) -> str:
+    """Map a JID, LID or bare number to the phone number (user part) where known."""
+    user = jid_or_user.split("@")[0].split(":")[0]
+    _, lid_to_phone = _load_contacts()
+    return lid_to_phone.get(user, user)
+
+
+def resolve_contact_name(jid_or_user: str) -> Optional[str]:
+    """Address-book name for a JID, LID or phone number, or None if unknown."""
+    if not jid_or_user:
+        return None
+    names, _ = _load_contacts()
+    return names.get(_phone_for(jid_or_user))
+
+
+def _looks_like_number(name: Optional[str]) -> bool:
+    return not name or name.replace("+", "").replace(" ", "").isdigit()
+
+
+def resolve_recipient(recipient: str) -> Tuple[Optional[str], str]:
+    """Turn a JID, phone number or contact name into something the bridge can send to.
+
+    Returns (recipient, "") on success, or (None, reason) when the name matches no
+    contact or more than one.
+    """
+    recipient = (recipient or "").strip()
+    if not recipient:
+        return None, "Recipient must be provided"
+    if "@" in recipient:
+        return recipient, ""
+    digits = recipient.replace("+", "").replace(" ", "").replace("-", "")
+    if digits.isdigit():
+        return digits, ""
+
+    wanted = recipient.lower()
+    names, _ = _load_contacts()
+    exact = {phone: n for phone, n in names.items() if n.lower() == wanted}
+    matches = exact or {phone: n for phone, n in names.items() if wanted in n.lower()}
+    if len(matches) == 1:
+        return next(iter(matches)), ""
+    if not matches:
+        return None, f"No contact named '{recipient}'. Use search_contacts to find the right person."
+    options = ", ".join(f"{n} ({phone})" for phone, n in sorted(matches.items(), key=lambda kv: kv[1])[:10])
+    return None, f"'{recipient}' matches more than one contact: {options}. Use the phone number or a more specific name."
 
 @dataclass
 class Message:
@@ -25,6 +107,10 @@ class Message:
     chat_name: Optional[str] = None
     media_type: Optional[str] = None
 
+    def __post_init__(self):
+        if not self.chat_jid.endswith("@g.us") and _looks_like_number(self.chat_name):
+            self.chat_name = resolve_contact_name(self.chat_jid) or self.chat_name
+
 @dataclass
 class Chat:
     jid: str
@@ -33,6 +119,11 @@ class Chat:
     last_message: Optional[str] = None
     last_sender: Optional[str] = None
     last_is_from_me: Optional[bool] = None
+
+    def __post_init__(self):
+        # The bridge often stores a bare number (or LID) as a direct chat's name.
+        if not self.is_group and _looks_like_number(self.name):
+            self.name = resolve_contact_name(self.jid) or self.name
 
     @property
     def is_group(self) -> bool:
@@ -52,6 +143,9 @@ class MessageContext:
     after: List[Message]
 
 def get_sender_name(sender_jid: str) -> str:
+    name = resolve_contact_name(sender_jid)
+    if name:
+        return name
     try:
         conn = sqlite3.connect(MESSAGES_DB_PATH)
         cursor = conn.cursor()
@@ -398,45 +492,38 @@ def list_chats(
 
 
 def search_contacts(query: str) -> List[Contact]:
-    """Search contacts by name or phone number."""
+    """Search contacts by name or phone number, using the phone's address book and known chats."""
+    wanted = (query or "").lower()
+    found = {}
+
+    names, lid_to_phone = _load_contacts()
+    for phone, name in names.items():
+        if wanted in name.lower() or wanted in phone:
+            found[phone] = Contact(phone_number=phone, name=name, jid=f"{phone}@s.whatsapp.net")
+
     try:
         conn = sqlite3.connect(MESSAGES_DB_PATH)
-        cursor = conn.cursor()
-        
-        # Split query into characters to support partial matching
-        search_pattern = '%' +query + '%'
-        
-        cursor.execute("""
-            SELECT DISTINCT 
-                jid,
-                name
-            FROM chats
-            WHERE 
-                (LOWER(name) LIKE LOWER(?) OR LOWER(jid) LIKE LOWER(?))
-                AND jid NOT LIKE '%@g.us'
-            ORDER BY name, jid
-            LIMIT 50
-        """, (search_pattern, search_pattern))
-        
-        contacts = cursor.fetchall()
-        
-        result = []
-        for contact_data in contacts:
-            contact = Contact(
-                phone_number=contact_data[0].split('@')[0],
-                name=contact_data[1],
-                jid=contact_data[0]
-            )
-            result.append(contact)
-            
-        return result
-        
+        try:
+            pattern = f"%{query}%"
+            rows = conn.execute("""
+                SELECT DISTINCT jid, name FROM chats
+                WHERE (LOWER(name) LIKE LOWER(?) OR LOWER(jid) LIKE LOWER(?))
+                  AND jid NOT LIKE '%@g.us'
+            """, (pattern, pattern)).fetchall()
+        finally:
+            conn.close()
+        for jid, name in rows:
+            phone = _phone_for(jid)
+            if phone not in found:
+                found[phone] = Contact(
+                    phone_number=phone,
+                    name=names.get(phone) or name,
+                    jid=f"{phone}@s.whatsapp.net" if phone in lid_to_phone.values() else jid,
+                )
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-        return []
-    finally:
-        if 'conn' in locals():
-            conn.close()
+
+    return sorted(found.values(), key=lambda c: ((c.name or "").lower(), c.phone_number))[:50]
 
 
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0) -> List[Chat]:
@@ -630,6 +717,9 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> Optional[Chat]:
 
 def send_message(recipient: str, message: str) -> Tuple[bool, str]:
     try:
+        recipient, error = resolve_recipient(recipient)
+        if not recipient:
+            return False, error
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
@@ -658,6 +748,9 @@ def send_message(recipient: str, message: str) -> Tuple[bool, str]:
 
 def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
     try:
+        recipient, error = resolve_recipient(recipient)
+        if not recipient:
+            return False, error
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
@@ -692,6 +785,9 @@ def send_file(recipient: str, media_path: str) -> Tuple[bool, str]:
 
 def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
     try:
+        recipient, error = resolve_recipient(recipient)
+        if not recipient:
+            return False, error
         # Validate input
         if not recipient:
             return False, "Recipient must be provided"
