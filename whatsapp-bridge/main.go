@@ -203,7 +203,7 @@ type SendMessageRequest struct {
 }
 
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message string, mediaPath string) (bool, string) {
+func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -362,13 +362,39 @@ func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message str
 	}
 
 	// Send message
-	_, err = client.SendMessage(context.Background(), recipientJID, msg)
+	resp, err := client.SendMessage(context.Background(), recipientJID, msg)
 
 	if err != nil {
 		return false, fmt.Sprintf("Error sending message: %v", err)
 	}
 
+	// WhatsApp doesn't echo our own sends back as message events, so store it here.
+	storeSentMessage(client, messageStore, recipientJID, msg, resp)
+
 	return true, fmt.Sprintf("Message sent to %s", recipient)
+}
+
+// storeSentMessage records a message we sent via the API, the same way handleMessage
+// records received ones. Failures are only logged: the send itself already succeeded.
+func storeSentMessage(client *whatsmeow.Client, messageStore *MessageStore, chat types.JID, msg *waProto.Message, resp whatsmeow.SendResponse) {
+	chatJID := chat.String()
+	sender := ""
+	if client.Store.ID != nil {
+		sender = client.Store.ID.User
+	}
+
+	name := GetChatName(client, messageStore, chat, chatJID, nil, sender, client.Log)
+	if err := messageStore.StoreChat(chatJID, name, resp.Timestamp); err != nil {
+		client.Log.Warnf("Failed to store chat for sent message: %v", err)
+	}
+
+	content := extractTextContent(msg)
+	mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength := extractMediaInfo(msg)
+
+	if err := messageStore.StoreMessage(resp.ID, chatJID, sender, content, resp.Timestamp, true,
+		mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength); err != nil {
+		client.Log.Warnf("Failed to store sent message: %v", err)
+	}
 }
 
 // Extract media info from a message
@@ -706,7 +732,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 		fmt.Println("Received request to send message", req.Message, req.MediaPath)
 
 		// Send the message
-		success, message := sendWhatsAppMessage(client, req.Recipient, req.Message, req.MediaPath)
+		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, req.MediaPath)
 		fmt.Println("Message sent", success, message)
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
