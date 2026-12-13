@@ -18,6 +18,18 @@ services:
     networks:
       - web
 
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      - traefik
+    # In the Cloudflare dashboard, point the tunnel's public hostname at http://traefik:80
+    networks:
+      - web
+
   whatsapp-bridge:
     build: ./whatsapp-bridge
     restart: unless-stopped

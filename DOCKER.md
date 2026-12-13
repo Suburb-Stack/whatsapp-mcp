@@ -9,6 +9,8 @@ client ──HTTP──▶ traefik :80 ──(API key ok)──▶ whatsapp-mcp 
   the path starts with `/mcp` and the request carries the API key. Every other request gets `401`.
 - **whatsapp-mcp**: the Python MCP server, run with the streamable HTTP transport at `/mcp`.
 - **whatsapp-bridge**: the Go WhatsApp client. Its REST API has no auth, so it is never published or routed.
+- **cloudflared**: a Cloudflare Tunnel connector (token in `CLOUDFLARE_TUNNEL_TOKEN`). In the Cloudflare
+  dashboard, set the tunnel's public hostname service to `http://traefik:80`; Traefik still enforces the API key.
 
 ## Setup
 
