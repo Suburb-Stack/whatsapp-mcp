@@ -74,6 +74,22 @@ How the bridge decides what to forward:
 - `FORWARD_INCLUDE_GROUPS`, `FORWARD_ALLOW_CHATS` and `FORWARD_BLOCK_CHATS` narrow down what is forwarded.
 - A failed fire is logged and not retried, because the endpoint has no idempotency key and a retry could start a duplicate session.
 
+### Trusted senders (full access)
+
+List the phone numbers of people allowed to give Claude instructions in `FORWARD_TRUSTED_SENDERS`.
+The bridge decides trust from the sender's WhatsApp identity (phone number or LID), never from what the message says.
+The first line of every run is `ACCESS: FULL` or `ACCESS: RESTRICTED`, and only the bridge writes it.
+Message text and names are cleaned so they cannot close the message block or fake that line.
+In groups, messages from trusted and untrusted members are sent as separate runs.
+
+There are two ways to set it up:
+- **Separate routine (recommended):** set `CLAUDE_TRUSTED_ROUTINE_URL`/`TOKEN` to a second routine that has the powerful
+  connectors and a prompt that follows the trusted person's instructions. The main routine keeps only what triage needs,
+  so a stranger's message never reaches a session that has full access.
+- **One routine:** set `FORWARD_TRUST_KEY` to a random value. FULL runs then carry `ACCESS: FULL (trust key: ...)`,
+  and the routine's prompt follows instructions only when the key matches. This control lives only in the prompt, so it
+  is weaker than the separate routine.
+
 **Prompt injection:** anyone who can message you can put text in front of a Claude session that has your WhatsApp tools.
 Keep the routine's instructions narrow. Avoid sending replies automatically to group chats or unknown numbers.
 

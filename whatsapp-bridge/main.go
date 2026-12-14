@@ -485,6 +485,7 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, forward
 			ChatJID:   chatJID,
 			ChatName:  name,
 			Sender:    sender,
+			SenderIDs: senderIDs(client, msg),
 			Content:   content,
 			MediaType: mediaType,
 			Filename:  filename,
@@ -506,6 +507,21 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, forward
 			fmt.Printf("[%s] %s %s: %s\n", timestamp, direction, sender, content)
 		}
 	}
+}
+
+// senderIDs returns every identity we know for the sender (phone number and LID),
+// so a trusted-sender list can use plain phone numbers even when WhatsApp sends a LID.
+func senderIDs(client *whatsmeow.Client, msg *events.Message) []string {
+	ids := []string{msg.Info.Sender.User}
+	if !msg.Info.SenderAlt.IsEmpty() {
+		ids = append(ids, msg.Info.SenderAlt.User)
+	}
+	if msg.Info.Sender.Server == types.HiddenUserServer {
+		if pn, err := client.Store.LIDs.GetPNForLID(context.Background(), msg.Info.Sender.ToNonAD()); err == nil && !pn.IsEmpty() {
+			ids = append(ids, pn.User)
+		}
+	}
+	return ids
 }
 
 // DownloadMediaRequest represents the request body for the download media API
