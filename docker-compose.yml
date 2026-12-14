@@ -34,6 +34,16 @@ services:
     build: ./whatsapp-bridge
     restart: unless-stopped
     # Not published and not routed by Traefik: the bridge REST API has no auth.
+    environment:
+      # Optional: forward incoming messages to a Claude Code routine (see DOCKER.md)
+      - CLAUDE_ROUTINE_URL=${CLAUDE_ROUTINE_URL:-}
+      - CLAUDE_ROUTINE_TOKEN=${CLAUDE_ROUTINE_TOKEN:-}
+      - FORWARD_INCLUDE_GROUPS=${FORWARD_INCLUDE_GROUPS:-true}
+      - FORWARD_ALLOW_CHATS=${FORWARD_ALLOW_CHATS:-}
+      - FORWARD_BLOCK_CHATS=${FORWARD_BLOCK_CHATS:-}
+      - FORWARD_DEBOUNCE_SECONDS=${FORWARD_DEBOUNCE_SECONDS:-20}
+      - FORWARD_MAX_AGE_SECONDS=${FORWARD_MAX_AGE_SECONDS:-300}
+      - FORWARD_MAX_PER_HOUR=${FORWARD_MAX_PER_HOUR:-30}
     volumes:
       - whatsapp-data:/data
     networks:

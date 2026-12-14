@@ -435,7 +435,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 }
 
 // Handle regular incoming messages with media support
-func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *events.Message, logger waLog.Logger) {
+func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, forwarder *Forwarder, msg *events.Message, logger waLog.Logger) {
 	// Save message to database
 	chatJID := msg.Info.Chat.String()
 	sender := msg.Info.Sender.User
@@ -480,6 +480,18 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	if err != nil {
 		logger.Warnf("Failed to store message: %v", err)
 	} else {
+		forwarder.Enqueue(forwardedMessage{
+			ID:        msg.Info.ID,
+			ChatJID:   chatJID,
+			ChatName:  name,
+			Sender:    sender,
+			Content:   content,
+			MediaType: mediaType,
+			Filename:  filename,
+			Timestamp: msg.Info.Timestamp,
+			IsGroup:   msg.Info.IsGroup,
+		}, msg.Info.IsFromMe)
+
 		// Log message reception
 		timestamp := msg.Info.Timestamp.Format("2006-01-02 15:04:05")
 		direction := "←"
@@ -860,12 +872,15 @@ func main() {
 	}
 	defer messageStore.Close()
 
+	// Optional: forward incoming messages to a Claude Code routine
+	forwarder := NewForwarder(logger)
+
 	// Setup event handling for messages and history sync
 	client.AddEventHandler(func(evt interface{}) {
 		switch v := evt.(type) {
 		case *events.Message:
 			// Process regular messages
-			handleMessage(client, messageStore, v, logger)
+			handleMessage(client, messageStore, forwarder, v, logger)
 
 		case *events.HistorySync:
 			// Process history sync events
